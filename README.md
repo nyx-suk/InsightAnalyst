@@ -4,6 +4,27 @@ InsightAnalyst is an autonomous, natural-language business analytics agent built
 
 ---
 
+## The Problem
+
+Generic LLM-to-SQL assistants often fail in real analytics workflows:
+- **Hallucinated numbers:** LLMs invent or miscalculate figures when summarizing query results.
+- **Silent SQL traps:** Missing table joins cause revenue fan-out, shipping `Freight` gets mixed into revenue, and relative dates like *"last month"* anchor to today's clock instead of the dataset's time range.
+- **Unsafe execution:** Unchecked generated SQL can expose databases to destructive write statements or fail silently on schema mistakes.
+
+**InsightAnalyst** solves this by grounding query planning in a ChromaDB knowledge layer (`schema_notes.md`, `metrics.yaml`, `rules.yaml`), enforcing strict read-only SQLite execution with 6 automated sanity checks, self-repairing failed queries, and filling narrative placeholders strictly in Python so every reported number traces directly to `[Q#]`.
+
+---
+
+## Screenshots
+
+### Streamlit Dashboard & Live Reasoning Trace
+![InsightAnalyst Dashboard and Live Reasoning Trace](Docs/images/dashboard-overview.png)
+
+### Visual Analytics & Driver Breakdown
+![InsightAnalyst Visual Analytics and Driver Breakdown](Docs/images/analytics-and-audit.png)
+
+---
+
 ## Project Structure
 
 ```text
@@ -217,6 +238,8 @@ python3 knowledge/build_index.py
 ```bash
 cp .env.example .env
 # Open .env and add your GEMINI_API_KEY or GROQ_API_KEY
+# Or run 100% offline without an API key by setting:
+#   LLM_PROVIDER=fake
 ```
 
 ---
@@ -227,6 +250,7 @@ cp .env.example .env
 ```bash
 streamlit run app.py
 ```
+> **No API key?** Select **Offline Demo Mode (Canned Plans & Cache)** in the sidebar (or set `LLM_PROVIDER=fake` in `.env`) to run the full SQL execution, validation, and Plotly analytics pipeline locally.
 
 ### Run Single Query Pipeline
 ```bash
@@ -276,7 +300,7 @@ python3 -m unittest discover -v
 ---
 
 ## Contributors
-1. **Srigadde Sukrutha** (1CR24CS186) — *Person A: Agent Brain (Contracts, LLM Wrapper, Planner, Loop, Narrative, Retrieval)*
-2. **Harini RK** (1CR24CS071) — *Person B: Data & Delivery (Database, Executor, Validator, Reporter, UI)*
-3. **Archanaa A M** (1CR24CS030)
-4. **Hannan Israili** (1CR24CS070)
+1. **Srigadde Sukrutha** (1CR24CS186) — *Person A: Agent Brain (Contracts, Knowledge Layer & ChromaDB Retrieval, LLM Wrapper & Caching, Planner, Autonomous Loop & Repair, Contribution Analysis, Zero-Hallucination Narrative)*
+2. **Harini RK** (1CR24CS071) — *Person B: Data & Delivery (Database Migration, Read-Only SQL Executor, Multi-Point Validator, Traceable Reporter & Plotly Charts, Streamlit UI, 18-Question Golden Benchmark)*
+3. **Archanaa A M** (1CR24CS030) — *Repository & Documentation Setup*
+4. **Hannan Israili** (1CR24CS070) — *Initial Project README & Setup Documentation*
