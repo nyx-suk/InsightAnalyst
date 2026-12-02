@@ -82,6 +82,14 @@ def _coerce_agent_run(run: Union[AgentRun, Dict[str, Any]]) -> AgentRun:
     raise TypeError(f"Expected AgentRun or dict, got {type(run).__name__}")
 
 
+def _safe_float(val: Any) -> float:
+    """Safely converts a numeric or string value to float, defaulting to 0.0."""
+    try:
+        return float(val) if val is not None else 0.0
+    except (ValueError, TypeError):
+        return 0.0
+
+
 def format_numeric_value(val: Any, col_name: str = "") -> str:
     """Nicely formats numeric values with thousand separators or percentages."""
     if val is None:

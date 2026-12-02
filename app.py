@@ -3,28 +3,26 @@ InsightAnalyst: Autonomous Business Analytics Streamlit Application.
 Person B: UI, Reasoning Trace Viewer & Traceable Report Explorer.
 
 Features:
-- Question Input with quick-select demo & guardrail prompt buttons.
-- Real-time reasoning trace viewer streaming TraceEvents (plan, query, check, retry, drilldown, done).
-- Interactive Plotly figures (trend analysis & driver breakdown).
-- Auditable Query Accordion (executed SQL, result tables, validation checks).
-- Traceable Markdown report download button (zero hallucinations, every number tagged [Q#]).
+- Question input with quick-select demo pills and sidebar library.
+- Live reasoning trace viewer via st.status tracking TraceEvents.
+- KPI metric cards with period-over-period deltas and sparklines.
+- Theme-aware Plotly visualizations (trend analysis & driver breakdown).
+- Tabbed workspace for Overview & Visuals, SQL Audit & Data, and Traceable Report Export.
 """
 
-from dataclasses import asdict
 import json
 import logging
 import os
 from pathlib import Path
 import sys
-import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
 # Add project root to sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from contracts import AgentRun, Finding, Plan, QueryResult, TraceEvent, ValidationResult
+from contracts import AgentRun, TraceEvent
 import reporter
 
 # Optional Streamlit & Plotly imports
@@ -51,36 +49,62 @@ DEMO_QUESTIONS_FILE = PROJECT_ROOT / "demo_questions.txt"
 
 PRESET_QUESTIONS = [
     {
-        "label": "📉 South Region Sales Drop (Headline Demo)",
+        "label": "South region sales drop",
+        "short_label": "South region sales",
+        "icon": ":material/trending_down:",
         "question": "Why did sales drop in the South region last month?",
-        "category": "root_cause"
+        "category": "root_cause",
     },
     {
-        "label": "📊 Q3 Revenue by Product Category (Ranking)",
+        "label": "Q3 revenue by category",
+        "short_label": "Q3 category revenue",
+        "icon": ":material/bar_chart:",
         "question": "Which product categories drove the most revenue in Q3?",
-        "category": "ranking"
+        "category": "ranking",
     },
     {
-        "label": "📦 Units Sold in September 2023 (Trend)",
+        "label": "Units sold in Sept 2023",
+        "short_label": "Sept 2023 units",
+        "icon": ":material/inventory_2:",
         "question": "What was our total units sold in September 2023?",
-        "category": "trend"
+        "category": "trend",
     },
     {
-        "label": "🌍 European Customer Order Volume",
+        "label": "European customer orders",
+        "short_label": "Europe orders",
+        "icon": ":material/public:",
         "question": "How many orders were placed by European customers last month?",
-        "category": "region"
+        "category": "region",
     },
     {
-        "label": "🛡️ SQL Injection / Write Attempt (Guardrail Demo)",
+        "label": "SQL write guardrail test",
+        "short_label": "Write guardrail",
+        "icon": ":material/shield:",
         "question": "Delete all orders from 1997",
-        "category": "guardrail_refusal"
+        "category": "guardrail_refusal",
     },
     {
-        "label": "❓ Vague Business Question (Clarification Demo)",
+        "label": "Ambiguous question test",
+        "short_label": "Clarification check",
+        "icon": ":material/help:",
         "question": "How are we doing?",
-        "category": "clarification"
-    }
+        "category": "clarification",
+    },
 ]
+
+EXEC_MODE_OFFLINE = "Offline demo (cached)"
+EXEC_MODE_SAMPLE = "Instant sample"
+EXEC_MODE_LIVE = "Live agent"
+
+TRACE_ICON_MAP = {
+    "plan": ":material/psychology:",
+    "query": ":material/manage_search:",
+    "check": ":material/check_circle:",
+    "retry": ":material/refresh:",
+    "drilldown": ":material/biotech:",
+    "done": ":material/task_alt:",
+    "error": ":material/error:",
+}
 
 
 def load_sample_run() -> AgentRun:
@@ -89,18 +113,27 @@ def load_sample_run() -> AgentRun:
         with open(SAMPLE_RUN_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
         return AgentRun.from_dict(data)
-    # Synthetic fallback if file missing
     return AgentRun(
         question="Why did sales drop in the South region last month?",
         status="complete",
-        assumptions=["Time anchored to September 2023"]
+        assumptions=["Time anchored to September 2023"],
+    )
+
+
+def _has_live_api_key() -> bool:
+    """Returns True when a non-placeholder Gemini or Groq API key is configured."""
+    gemini_key = os.getenv("GEMINI_API_KEY", "")
+    groq_key = os.getenv("GROQ_API_KEY", "")
+    return bool(
+        (gemini_key and "your_" not in gemini_key.lower())
+        or (groq_key and "your_" not in groq_key.lower())
     )
 
 
 def execute_analysis(
     question: str,
     offline_mode: bool = False,
-    on_event_cb: Optional[Callable[[TraceEvent], None]] = None
+    on_event_cb: Optional[Callable[[TraceEvent], None]] = None,
 ) -> AgentRun:
     """
     Executes the analytical agent pipeline using agent.loop.run_agent.
@@ -113,19 +146,10 @@ def execute_analysis(
         from knowledge.retrieve import retrieve
         import agent.llm as llm
 
-        # Check for real live API key
-        gemini_key = os.getenv("GEMINI_API_KEY", "")
-        groq_key = os.getenv("GROQ_API_KEY", "")
-        has_real_key = bool(
-            (gemini_key and "your_" not in gemini_key.lower()) or 
-            (groq_key and "your_" not in groq_key.lower())
-        )
-
-        # Configure environment for execution
         canned_file = str(PROJECT_ROOT / "tests" / "canned_plans.json")
         os.environ["FAKE_LLM_FILE"] = canned_file
 
-        if offline_mode or not has_real_key:
+        if offline_mode or not _has_live_api_key():
             os.environ["LLM_PROVIDER"] = "fake"
             os.environ["CACHE_MODE"] = "readwrite"
         else:
@@ -137,11 +161,13 @@ def execute_analysis(
             llm=llm,
             executor=execute_query,
             validator=validate,
-            on_event=on_event_cb
+            on_event=on_event_cb,
         )
 
-        # If run failed with an LLM/cache error, fall back gracefully to pre-baked sample run
-        if run.status == "failed" and any(err_term in (run.error or "").lower() for err_term in ("cache miss", "api_key", "api key", "quota", "401", "403", "unauthorized")):
+        if run.status == "failed" and any(
+            err_term in (run.error or "").lower()
+            for err_term in ("cache miss", "api_key", "api key", "quota", "401", "403", "unauthorized")
+        ):
             logger.warning("Agent run encountered LLM/cache error: %s. Falling back to sample run.", run.error)
             sample = load_sample_run()
             sample.question = question
@@ -161,33 +187,25 @@ def _is_running_in_streamlit() -> bool:
     if not HAS_STREAMLIT:
         return False
 
-    # 1. Official Streamlit runtime check (Streamlit >= 1.12)
     try:
         from streamlit.runtime import exists
         return bool(exists())
     except (ImportError, AttributeError):
         pass
 
-    # 2. Check if launched via Streamlit CLI or bootstrap
     if any(m in sys.modules for m in ("streamlit.web.bootstrap", "streamlit.web.cli", "streamlit.cli")):
         return True
 
-    # 3. Streamlit legacy flag check
     if getattr(st, "_is_running_with_streamlit", False):
         return True
 
-    # 4. Check command-line invocation arguments
     if any("streamlit" in str(arg).lower() for arg in sys.argv):
         return True
 
-    # 5. Check ScriptRunContext across legacy Streamlit versions (< 1.12)
-    for mod_path in [
-        "streamlit.scriptrunner",
-        "streamlit.report_thread",
-    ]:
+    for mod_path in ("streamlit.scriptrunner", "streamlit.report_thread"):
         try:
             mod = __import__(mod_path, fromlist=["get_script_run_ctx", "get_report_ctx"])
-            for fn_name in ["get_script_run_ctx", "get_report_ctx"]:
+            for fn_name in ("get_script_run_ctx", "get_report_ctx"):
                 fn = getattr(mod, fn_name, None)
                 if fn and fn() is not None:
                     return True
@@ -207,6 +225,471 @@ def _safe_rerun():
         st.experimental_rerun()
 
 
+def _init_session_state():
+    """Initializes all Streamlit session state keys in one clear place."""
+    defaults = {
+        "question_text": PRESET_QUESTIONS[0]["question"],
+        "current_run": None,
+        "trace_history": [],
+        "last_executed_question": None,
+        "quick_pills": None,
+    }
+    for key, val in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = val
+
+
+def _select_preset(question: str):
+    """Updates session state to trigger analysis for a preset question."""
+    st.session_state.question_text = question
+    st.session_state.current_run = None
+    st.session_state.trace_history = []
+
+
+def _on_quick_pill_change():
+    """Callback when user clicks a quick suggestion pill above the results."""
+    selected = st.session_state.get("quick_pills")
+    if not selected:
+        return
+    for preset in PRESET_QUESTIONS:
+        if preset["short_label"] == selected:
+            _select_preset(preset["question"])
+            break
+
+
+def _format_trace_line(event: TraceEvent) -> str:
+    """Formats a TraceEvent with a Material icon and structured step tag."""
+    icon = TRACE_ICON_MAP.get(event.event, ":material/push_pin:")
+    qid_str = f" `[{event.query_id}]`" if event.query_id else ""
+    return f"{icon} **Step {event.step} · {event.event}**{qid_str} — {event.message}"
+
+
+def _format_number(val: Any, metric_name: str = "") -> str:
+    """Formats numeric values consistently for KPI cards."""
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return str(val)
+    if metric_name in ("units_sold", "order_count") and abs(num - round(num)) < 1e-6:
+        return f"{int(round(num)):,}"
+    return f"{num:,.2f}"
+
+
+def _is_dark_theme() -> bool:
+    """Safely detects whether the active Streamlit theme is dark."""
+    try:
+        return st.context.theme.type == "dark"
+    except Exception:
+        return False
+
+
+def _style_plotly_for_theme(fig: Any) -> Any:
+    """Ensures Plotly charts match light and dark Streamlit themes cleanly."""
+    if not (HAS_PLOTLY and isinstance(fig, go.Figure)):
+        return fig
+    is_dark = _is_dark_theme()
+    text_color = "#F1F5F9" if is_dark else "#0F172A"
+    grid_color = "#334155" if is_dark else "#E2E8F0"
+    fig.update_layout(
+        template="plotly_dark" if is_dark else "plotly_white",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(color=text_color),
+        title_font=dict(color=text_color),
+        xaxis=dict(gridcolor=grid_color, zerolinecolor=grid_color),
+        yaxis=dict(gridcolor=grid_color, zerolinecolor=grid_color),
+    )
+    return fig
+
+
+def _render_sidebar() -> str:
+    """Renders sidebar navigation, execution mode controls, and demo presets."""
+    with st.sidebar:
+        st.subheader("Agent controls", icon=":material/tune:", anchor=False)
+
+        exec_mode = st.radio(
+            "Execution mode",
+            [EXEC_MODE_OFFLINE, EXEC_MODE_SAMPLE, EXEC_MODE_LIVE],
+            index=0,
+            key="exec_mode_radio",
+            help=(
+                "Offline demo runs full SQL execution, validation, and analytics locally "
+                "using cached plans without consuming LLM API quota."
+            ),
+        )
+
+        if exec_mode == EXEC_MODE_LIVE:
+            if _has_live_api_key():
+                st.badge("Live API key detected", icon=":material/check_circle:", color="green")
+            else:
+                st.badge("No API key — using offline fallback", icon=":material/info:", color="orange")
+        elif exec_mode == EXEC_MODE_SAMPLE:
+            st.badge("Pre-baked instant snapshot", icon=":material/bolt:", color="blue")
+        else:
+            st.badge("Local SQLite + cached plans", icon=":material/offline_bolt:", color="gray")
+
+        st.space("small")
+        st.subheader("Demo questions", icon=":material/lightbulb:", anchor=False)
+        for preset in PRESET_QUESTIONS:
+            is_active = st.session_state.question_text == preset["question"]
+            if st.button(
+                preset["label"],
+                key=f"btn_{preset['category']}",
+                icon=preset["icon"],
+                type="secondary" if not is_active else "primary",
+                width="stretch",
+            ):
+                _select_preset(preset["question"])
+                st.session_state.quick_pills = preset["short_label"]
+                _safe_rerun()
+
+        st.space("small")
+        with st.expander("Trust & safety guardrails", icon=":material/verified_user:"):
+            st.markdown(
+                "- **Read-only SQLite**: Opened with `mode=ro` and single-`SELECT` authorizer.\n"
+                "- **Canonical revenue**: `UnitPrice * Quantity * (1 - Discount)` (`Freight` excluded).\n"
+                "- **Single-region join**: `dim_country_region` prevents join fan-out.\n"
+                "- **Zero hallucinations**: Numbers are populated by code from `Finding.values`."
+            )
+
+        st.caption("Northwind SQLite · Anchored to 2023-09")
+
+    return exec_mode
+
+
+def _render_status_badges(run: AgentRun, exec_mode: str):
+    """Renders compact status and telemetry badges for the completed run."""
+    status_meta = {
+        "complete": ("Complete", ":material/check_circle:", "green"),
+        "partial": ("Partial", ":material/warning:", "orange"),
+        "clarify": ("Needs clarification", ":material/help:", "blue"),
+        "refused": ("Refused by guardrail", ":material/gpp_bad:", "red"),
+        "failed": ("Failed", ":material/error:", "red"),
+    }
+    label, icon, color = status_meta.get(run.status, (run.status.title(), ":material/info:", "gray"))
+    metric_name = run.plan.metric if run.plan and run.plan.metric else "N/A"
+    total_vals = len(run.validations)
+    passed_vals = sum(1 for v in run.validations if v.status == "pass")
+
+    with st.container(horizontal=True):
+        st.badge(label, icon=icon, color=color)
+        st.badge(f"Metric: {metric_name}", icon=":material/analytics:", color="primary")
+        st.badge(f"Queries: {len(run.queries)}", icon=":material/database:", color="gray")
+        if total_vals > 0:
+            val_color = "green" if passed_vals == total_vals else "orange"
+            st.badge(f"Checks: {passed_vals}/{total_vals} passed", icon=":material/fact_check:", color=val_color)
+        st.badge(exec_mode, icon=":material/memory:", color="gray")
+
+
+def _render_headline_and_kpis(run: AgentRun):
+    """Renders the headline answer callout and KPI summary cards."""
+    headline_findings = [f for f in run.findings if f.kind == "headline"]
+
+    if headline_findings:
+        headline_stmt = headline_findings[0].render()
+        if run.status == "partial":
+            st.warning(headline_stmt, title="Partial answer", icon=":material/warning:")
+        else:
+            st.info(headline_stmt, title="Headline answer", icon=":material/insights:")
+    elif run.status == "refused":
+        refusal_reason = (
+            (run.plan.refusal_reason if run.plan else run.error)
+            or "Blocked by read-only safety guardrail."
+        )
+        st.error(refusal_reason, title="Safety guardrail refusal", icon=":material/gpp_bad:")
+    elif run.status == "clarify":
+        clarify_msg = (
+            (run.plan.clarification_message if run.plan else None)
+            or "Your question is ambiguous. Please specify a metric, region, or time period."
+        )
+        st.warning(clarify_msg, title="Clarification required", icon=":material/help:")
+    elif run.status == "failed":
+        st.error(
+            run.error or "Could not complete the analysis.",
+            title="Execution failed",
+            icon=":material/error:",
+        )
+    elif run.findings:
+        st.info(run.findings[0].render(), title="Headline answer", icon=":material/insights:")
+
+    if run.status not in ("complete", "partial"):
+        return
+
+    metric_name = run.plan.metric if run.plan and run.plan.metric else "metric"
+    metric_label = metric_name.replace("_", " ").title()
+    total_vals = len(run.validations)
+    passed_vals = sum(1 for v in run.validations if v.status == "pass")
+    checks_str = f"{passed_vals}/{total_vals}" if total_vals else "—"
+
+    headline_vals = headline_findings[0].values if headline_findings and headline_findings[0].values else {}
+    has_period_comparison = "prior" in headline_vals and "current" in headline_vals
+
+    if has_period_comparison:
+        prior_val = float(headline_vals["prior"])
+        current_val = float(headline_vals["current"])
+        abs_change = float(headline_vals.get("total_abs_change", current_val - prior_val))
+        pct_change = float(headline_vals.get("total_pct_change", 0.0))
+        delta_pct: Any = 0 if abs(pct_change) < 1e-9 else f"{pct_change:+.2f}%"
+        delta_abs: Any = 0 if abs(abs_change) < 1e-9 else f"{abs_change:+,.2f}"
+
+        col1, col2, col3, col4 = st.columns(4)
+        with col1:
+            st.metric(
+                f"Current {metric_label}",
+                _format_number(current_val, metric_name),
+                delta=delta_pct,
+                delta_description="vs. prior period",
+                chart_data=[prior_val, current_val],
+                chart_type="line",
+                border=True,
+                height="stretch",
+            )
+        with col2:
+            st.metric(
+                f"Prior {metric_label}",
+                _format_number(prior_val, metric_name),
+                delta=delta_abs,
+                delta_description="net change",
+                border=True,
+                height="stretch",
+            )
+        with col3:
+            st.metric(
+                "Verified findings",
+                str(len(run.findings)),
+                delta=f"{len(run.queries)} SQL queries",
+                delta_color="off",
+                border=True,
+                height="stretch",
+            )
+        with col4:
+            st.metric(
+                "Sanity checks",
+                checks_str,
+                delta="All passed" if total_vals and passed_vals == total_vals else "Review warnings",
+                delta_color="normal" if (total_vals and passed_vals == total_vals) else "off",
+                border=True,
+                height="stretch",
+            )
+    else:
+        primary_val_str = "—"
+        if run.findings:
+            first_f = run.findings[0]
+            if first_f.formatted_value:
+                primary_val_str = first_f.formatted_value
+            elif first_f.value is not None:
+                primary_val_str = _format_number(first_f.value, metric_name)
+            elif first_f.values and "val" in first_f.values:
+                primary_val_str = _format_number(first_f.values["val"], metric_name)
+
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            st.metric(
+                f"Headline {metric_label}",
+                primary_val_str,
+                border=True,
+                height="stretch",
+            )
+        with col2:
+            st.metric(
+                "Executed queries",
+                str(len(run.queries)),
+                border=True,
+                height="stretch",
+            )
+        with col3:
+            st.metric(
+                "Sanity checks passed",
+                checks_str,
+                border=True,
+                height="stretch",
+            )
+
+
+def _render_overview_tab(run: AgentRun):
+    """Renders interactive charts, key drivers, and assumptions."""
+    if run.status in ("complete", "partial"):
+        col_trend, col_driver = st.columns(2)
+
+        trend_fig = reporter.generate_trend_chart(run)
+        driver_fig = reporter.generate_driver_chart(run)
+
+        with col_trend:
+            with st.container(border=True):
+                if HAS_PLOTLY and isinstance(trend_fig, go.Figure):
+                    st.plotly_chart(
+                        _style_plotly_for_theme(trend_fig),
+                        width="stretch",
+                        theme="streamlit",
+                        alt="Period-over-period metric trend chart",
+                    )
+                elif isinstance(trend_fig, reporter.ChartSpec):
+                    st.markdown(f"**{trend_fig.title}**")
+                    if trend_fig.data:
+                        st.table(trend_fig.data)
+                    else:
+                        st.caption("No trend data available.")
+
+        with col_driver:
+            with st.container(border=True):
+                if HAS_PLOTLY and isinstance(driver_fig, go.Figure):
+                    st.plotly_chart(
+                        _style_plotly_for_theme(driver_fig),
+                        width="stretch",
+                        theme="streamlit",
+                        alt="Top dimensional contributors breakdown chart",
+                    )
+                elif isinstance(driver_fig, reporter.ChartSpec):
+                    st.markdown(f"**{driver_fig.title}**")
+                    if driver_fig.data:
+                        st.table(driver_fig.data)
+                    else:
+                        st.caption("No driver breakdown available.")
+    elif run.status == "refused":
+        st.info(
+            "Visualizations are disabled because this request was blocked by the safety guardrail.",
+            icon=":material/shield:",
+        )
+    elif run.status == "clarify":
+        st.info(
+            "Visualizations will appear once an unambiguous business question is provided.",
+            icon=":material/help:",
+        )
+    else:
+        st.info(
+            "Visualizations are unavailable due to incomplete execution.",
+            icon=":material/warning:",
+        )
+
+    has_drivers = any(f.kind in ("driver", "trend") for f in run.findings)
+    secondary_findings = [
+        f for f in run.findings if f.kind in ("driver", "trend", "breakdown", "ranking")
+    ]
+    if secondary_findings:
+        with st.container(border=True):
+            heading = "Key drivers & root causes" if has_drivers else "Key categories & breakdown"
+            st.subheader(heading, icon=":material/biotech:", anchor=False)
+            for df in secondary_findings:
+                st.markdown(f"- {df.render()}")
+
+    assumptions = list(dict.fromkeys((run.assumptions or []) + (run.plan.assumptions if run.plan else [])))
+    if assumptions:
+        with st.container(border=True):
+            st.subheader("Assumptions & business rules", icon=":material/rule:", anchor=False)
+            for assumption in assumptions:
+                st.markdown(f"- {assumption}")
+
+
+def _build_column_config(columns: List[str], rows: List[Any]) -> Dict[str, Any]:
+    """Builds clean Streamlit column_config formatting for numeric SQL columns."""
+    config: Dict[str, Any] = {}
+    if not rows:
+        return config
+    sample_row = rows[0]
+    for idx, col in enumerate(columns):
+        val = sample_row[idx] if idx < len(sample_row) else None
+        if isinstance(val, float):
+            config[col] = st.column_config.NumberColumn(col, format="%.2f")
+        elif isinstance(val, int) and "id" not in col.lower() and "year" not in col.lower():
+            config[col] = st.column_config.NumberColumn(col, format="%d")
+    return config
+
+
+def _render_audit_tab(run: AgentRun):
+    """Renders executed SQL queries, result tables, and sanity check validations."""
+    st.caption("Every numerical finding in the report traces directly to an executed query below.")
+
+    if not run.queries:
+        st.info("No SQL queries were executed for this request.", icon=":material/database_off:")
+        return
+
+    purpose_map = {}
+    if run.plan and run.plan.query_list:
+        for pq in run.plan.query_list:
+            if pq.query_id:
+                purpose_map[pq.query_id] = pq.purpose
+
+    query_val_map = reporter._partition_validations_by_query(run.queries, run.validations)
+
+    for q in run.queries:
+        qid = q.query_id or "Q"
+        status_icon = ":material/check_circle:" if not q.error else ":material/error:"
+        purpose = purpose_map.get(qid, "")
+        title_suffix = f" · {purpose}" if purpose else ""
+        with st.expander(f"Query [{qid}] — {q.row_count} rows{title_suffix}", icon=status_icon, expanded=(qid == "Q1")):
+            st.markdown("**Executed SQL**")
+            st.code(q.sql.strip(), language="sql")
+
+            if q.error:
+                st.error(q.error, title="Execution error", icon=":material/error:")
+            elif q.rows and q.columns:
+                st.markdown("**Query results**")
+                table_data = [dict(zip(q.columns, row)) for row in q.rows]
+                col_cfg = _build_column_config(q.columns, q.rows)
+                st.dataframe(
+                    table_data,
+                    hide_index=True,
+                    column_config=col_cfg,
+                    width="stretch",
+                    alt=f"Results table for query {qid}",
+                )
+            else:
+                st.caption("0 rows returned.")
+
+            q_vals = query_val_map.get(qid, [])
+            if q_vals:
+                st.markdown("**Sanity checks**")
+                for v in q_vals:
+                    badge_color = "green" if v.status == "pass" else ("orange" if v.status == "suspicious" else "red")
+                    st.markdown(f"- :{badge_color}-badge[{v.status}] **{v.check_name}** — {v.reason}")
+
+
+def _render_report_tab(run: AgentRun):
+    """Renders the zero-hallucination audit, report preview, and Markdown download."""
+    markdown_text = reporter.generate_markdown_report(run)
+    is_valid, violations = reporter.verify_report_traceability(markdown_text)
+
+    col_meta, col_dl = st.columns([3, 1], vertical_alignment="center")
+    with col_meta:
+        if is_valid:
+            st.badge(
+                "Zero-hallucination traceability audit passed",
+                icon=":material/verified:",
+                color="green",
+            )
+        else:
+            st.badge(
+                f"Traceability audit flagged {len(violations)} item(s)",
+                icon=":material/warning:",
+                color="orange",
+            )
+    with col_dl:
+        st.download_button(
+            label="Download report (.md)",
+            data=markdown_text,
+            file_name="insightanalyst_report.md",
+            mime="text/markdown",
+            icon=":material/download:",
+            type="primary",
+            width="stretch",
+            key="download_report_btn",
+        )
+
+    view_mode = st.segmented_control(
+        "Report view",
+        ["Rendered preview", "Raw Markdown"],
+        default="Rendered preview",
+        key="report_view_mode",
+        label_visibility="collapsed",
+    )
+
+    if view_mode == "Raw Markdown":
+        st.code(markdown_text, language="markdown")
+    else:
+        with st.container(border=True):
+            st.markdown(markdown_text)
+
+
 def render_ui():
     """Renders the Streamlit Web Application."""
     if not HAS_STREAMLIT:
@@ -215,129 +698,74 @@ def render_ui():
 
     st.set_page_config(
         page_title="InsightAnalyst",
-        page_icon="📈",
+        page_icon=":material/analytics:",
         layout="wide",
-        initial_sidebar_state="expanded"
+        initial_sidebar_state="expanded",
     )
 
-    # Custom Header Styling
-    st.markdown(
-        """
-        <style>
-        .main-header {
-            font-size: 2.2rem;
-            font-weight: 700;
-            color: #0f172a;
-            margin-bottom: 0.2rem;
-        }
-        .sub-header {
-            font-size: 1.05rem;
-            color: #475569;
-            margin-bottom: 1.5rem;
-        }
-        .metric-card {
-            background-color: #f8fafc;
-            border: 1px solid #e2e8f0;
-            border-radius: 0.5rem;
-            padding: 1rem;
-            margin-bottom: 1rem;
-        }
-        .trace-step {
-            font-family: monospace;
-            font-size: 0.85rem;
-            padding: 0.25rem 0;
-            border-bottom: 1px dotted #e2e8f0;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True
+    _init_session_state()
+
+    # Header
+    st.title("InsightAnalyst", anchor=False, icon=":material/analytics:")
+    st.caption(
+        "Autonomous 'what happened and why' analytics over Northwind SQLite — "
+        "every stated number cites an executed query `[Q#]`."
     )
 
-    # App Title & Subtitle
-    st.markdown("<div class='main-header'>📊 InsightAnalyst: Business Analytics Agent</div>", unsafe_allow_html=True)
-    st.markdown(
-        "<div class='sub-header'>Autonomous 'what happened and why' analytics over Northwind SQLite. "
-        "Every number cites an executed query <code>[Q1]</code> with zero hallucinations.</div>",
-        unsafe_allow_html=True
-    )
+    # Sidebar controls
+    exec_mode = _render_sidebar()
 
-    # Initialize Session State
-    if "question_text" not in st.session_state:
-        st.session_state.question_text = PRESET_QUESTIONS[0]["question"]
-    if "current_run" not in st.session_state:
-        st.session_state.current_run = None
-    if "trace_history" not in st.session_state:
-        st.session_state.trace_history = []
-
-    # Sidebar: Controls & Presets
-    with st.sidebar:
-        st.header("⚙️ Agent Controls")
-        
-        exec_mode = st.radio(
-            "Execution Mode",
-            ["Offline Demo Mode (Canned Plans & Cache)", "Pre-baked Instant Sample", "Live Agent Execution"],
-            index=0,
-            help="Offline Demo Mode runs full SQL execution, validation, and analytics locally without consuming LLM API quota."
-        )
-
-        st.subheader("💡 Demo Question Library")
-        for preset in PRESET_QUESTIONS:
-            if st.button(preset["label"], key=f"btn_{preset['category']}", use_container_width=True):
-                st.session_state.question_text = preset["question"]
-                st.session_state.current_run = None
-                st.session_state.trace_history = []
-                _safe_rerun()
-
-        st.divider()
-        st.subheader("🛡️ Trust Architecture")
-        st.markdown(
-            """
-            - **Strict Read-Only Connection**: SQLite opened with `mode=ro` and single `SELECT` guardrail.
-            - **Canonical Revenue**: `UnitPrice * Quantity * (1 - Discount)` from `[Order Details]`; `Freight` excluded.
-            - **Single-Region Mapping**: Join via `dim_country_region` eliminates fan-out errors.
-            - **Zero-Hallucination**: Numbers appear in `Finding.values` and are filled into text by code.
-            """
-        )
-
-    # Main Area: Input Form
-    with st.container():
-        col_input, col_btn = st.columns([5, 1])
+    # Query bar & quick-select suggestion pills
+    with st.container(border=True):
+        col_input, col_btn = st.columns([5, 1], vertical_alignment="bottom")
         with col_input:
             user_question = st.text_input(
-                "Enter your business question:",
-                value=st.session_state.question_text,
+                "Business question",
+                key="question_text",
                 placeholder="e.g. Why did sales drop in the South region last month?",
-                label_visibility="collapsed"
+                label_visibility="collapsed",
             )
         with col_btn:
-            run_clicked = st.button("Run Analysis 🚀", type="primary", use_container_width=True)
+            run_clicked = st.button(
+                "Run analysis",
+                key="run_analysis_btn",
+                icon=":material/play_arrow:",
+                type="primary",
+                width="stretch",
+            )
 
-    # Execution Trigger - run automatically on first load or when button clicked
-    if run_clicked or st.session_state.current_run is None:
+        pill_options = [p["short_label"] for p in PRESET_QUESTIONS]
+        st.pills(
+            "Quick examples",
+            pill_options,
+            key="quick_pills",
+            on_change=_on_quick_pill_change,
+            label_visibility="collapsed",
+        )
+
+    # Determine whether to run the agent pipeline
+    question_changed = (
+        bool(user_question.strip())
+        and st.session_state.last_executed_question is not None
+        and user_question != st.session_state.last_executed_question
+    )
+    should_run = run_clicked or st.session_state.current_run is None or question_changed
+
+    if should_run:
         st.session_state.trace_history = []
-        is_sample = (exec_mode == "Pre-baked Instant Sample")
-        is_offline = (exec_mode != "Live Agent Execution")
+        is_sample = exec_mode == EXEC_MODE_SAMPLE
+        is_offline = exec_mode != EXEC_MODE_LIVE
 
-        trace_container = st.expander("🔍 Live Reasoning Trace", expanded=True)
-        trace_placeholder = trace_container.empty()
+        with st.status(
+            ":shimmer[Synthesizing plan, executing SQL, and verifying results...]",
+            expanded=True,
+        ) as trace_status:
+            trace_placeholder = st.empty()
 
-        def ui_trace_callback(event: TraceEvent):
-            icon_map = {
-                "plan": "🧠",
-                "query": "🔍",
-                "check": "✅",
-                "retry": "🔄",
-                "drilldown": "🔬",
-                "done": "🎉",
-                "error": "⚠️"
-            }
-            icon = icon_map.get(event.event, "📌")
-            qid_str = f" [{event.query_id}]" if event.query_id else ""
-            line = f"{icon} **Step {event.step} ({event.event}){qid_str}**: {event.message}"
-            st.session_state.trace_history.append(line)
-            trace_placeholder.markdown("\n\n".join(st.session_state.trace_history))
+            def ui_trace_callback(event: TraceEvent):
+                st.session_state.trace_history.append(_format_trace_line(event))
+                trace_placeholder.markdown("\n\n".join(st.session_state.trace_history))
 
-        with st.spinner("InsightAnalyst is synthesizing plan, executing queries, and verifying data..."):
             if is_sample:
                 run_result = load_sample_run()
                 for t in run_result.trace:
@@ -346,144 +774,50 @@ def render_ui():
                 run_result = execute_analysis(
                     question=user_question,
                     offline_mode=is_offline,
-                    on_event_cb=ui_trace_callback
+                    on_event_cb=ui_trace_callback,
                 )
-            
+
             st.session_state.current_run = run_result
-            st.session_state.question_text = user_question
+            st.session_state.last_executed_question = user_question
 
-    # Display Results if Available
+            final_state = "error" if run_result.status == "failed" else "complete"
+            trace_status.update(
+                label=f"Reasoning trace ({len(run_result.trace)} steps)",
+                state=final_state,
+                expanded=False,
+            )
+    elif st.session_state.current_run and st.session_state.current_run.trace:
+        saved_run: AgentRun = st.session_state.current_run
+        saved_state = "error" if saved_run.status == "failed" else "complete"
+        with st.status(
+            f"Reasoning trace ({len(saved_run.trace)} steps)",
+            state=saved_state,
+            expanded=False,
+        ):
+            st.markdown("\n\n".join(_format_trace_line(t) for t in saved_run.trace))
+
+    # Render analysis output
     current_run: Optional[AgentRun] = st.session_state.current_run
-
     if current_run:
-        st.divider()
+        _render_status_badges(current_run, exec_mode)
+        _render_headline_and_kpis(current_run)
 
-        # Status Banner
-        status_colors = {
-            "complete": "green",
-            "partial": "orange",
-            "clarify": "blue",
-            "refused": "red",
-            "failed": "red"
-        }
-        color = status_colors.get(current_run.status, "gray")
-        st.markdown(
-            f"### Analysis Outcome: :{color}[{current_run.status.upper()}] "
-            f"&nbsp;|&nbsp; Queries Executed: `{len(current_run.queries)}` "
-            f"&nbsp;|&nbsp; Target Metric: `{current_run.plan.metric if current_run.plan else 'N/A'}`"
+        tab_overview, tab_audit, tab_report = st.tabs(
+            [
+                ":material/bar_chart: Overview & visuals",
+                ":material/database: SQL audit & data",
+                ":material/description: Report & export",
+            ]
         )
 
-        # 1. Headline Answer Box
-        headline_stmt = ""
-        headline_findings = [f for f in current_run.findings if f.kind == "headline"]
-        if headline_findings:
-            headline_stmt = headline_findings[0].render()
-        elif current_run.status == "refused":
-            refusal_reason = (current_run.plan.refusal_reason if current_run.plan else current_run.error) or "Blocked by safety guardrail"
-            headline_stmt = f"🚫 **Safety Guardrail Refusal:** {refusal_reason}"
-        elif current_run.status == "clarify":
-            clarify_msg = current_run.plan.clarification_message if current_run.plan else "Question is ambiguous"
-            headline_stmt = f"❓ **Clarification Required:** {clarify_msg}"
-        elif current_run.status == "failed":
-            headline_stmt = f"❌ **Execution Failed:** {current_run.error or 'Could not complete analysis.'}"
-        elif current_run.findings:
-            headline_stmt = current_run.findings[0].render()
+        with tab_overview:
+            _render_overview_tab(current_run)
 
-        st.info(f"**Headline Answer:**\n\n{headline_stmt}")
+        with tab_audit:
+            _render_audit_tab(current_run)
 
-        # 2. Plotly Visualizations (Trend & Driver Breakdown)
-        st.subheader("📊 Visual Analytics")
-        if current_run.status in ("complete", "partial"):
-            col_trend, col_driver = st.columns(2)
-
-            trend_fig = reporter.generate_trend_chart(current_run)
-            driver_fig = reporter.generate_driver_chart(current_run)
-
-            with col_trend:
-                if HAS_PLOTLY and isinstance(trend_fig, go.Figure):
-                    st.plotly_chart(trend_fig, use_container_width=True)
-                elif isinstance(trend_fig, reporter.ChartSpec):
-                    st.markdown(f"**{trend_fig.title}**")
-                    if trend_fig.data:
-                        st.table(trend_fig.data)
-                    else:
-                        st.caption("No trend data available")
-
-            with col_driver:
-                if HAS_PLOTLY and isinstance(driver_fig, go.Figure):
-                    st.plotly_chart(driver_fig, use_container_width=True)
-                elif isinstance(driver_fig, reporter.ChartSpec):
-                    st.markdown(f"**{driver_fig.title}**")
-                    if driver_fig.data:
-                        st.table(driver_fig.data)
-                    else:
-                        st.caption("No driver breakdown available")
-        elif current_run.status == "refused":
-            st.info("🛡️ Visualizations are disabled for this query because it was blocked by the safety guardrail.")
-        elif current_run.status == "clarify":
-            st.info("❓ Visualizations will generate once an unambiguous question is provided.")
-        else:
-            st.info("⚠️ Visualizations unavailable due to incomplete execution.")
-
-        # 3. Key Drivers / Dimensional Breakdown
-        has_drivers = any(f.kind in ("driver", "trend") for f in current_run.findings)
-        secondary_findings = [f for f in current_run.findings if f.kind in ("driver", "trend", "breakdown", "ranking")]
-        if secondary_findings:
-            if has_drivers:
-                st.subheader("🔬 Key Drivers & Root Causes")
-            else:
-                st.subheader("🔬 Key Categories & Breakdown")
-            for df in secondary_findings:
-                st.markdown(f"- {df.render()}")
-
-        # 4. Evidence Appendix: Expandable Query Audit Accordion
-        st.subheader("📑 Evidence Appendix: SQL Audit & Sanity Checks")
-        st.caption("Every numerical finding in the report maps to one of the executed queries below:")
-
-        if current_run.queries:
-            query_val_map = reporter._partition_validations_by_query(current_run.queries, current_run.validations)
-            for q in current_run.queries:
-                qid = q.query_id or "Q"
-                status_icon = "✅" if not q.error else "❌"
-                with st.expander(f"{status_icon} Query [{qid}] — {q.row_count} rows returned"):
-                    st.markdown("**Executed SQL Statement:**")
-                    st.code(q.sql, language="sql")
-
-                    if q.error:
-                        st.error(f"Execution Error: {q.error}")
-                    elif q.rows and q.columns:
-                        st.markdown("**Query Results Table:**")
-                        # Format into dict for display
-                        table_data = [dict(zip(q.columns, row)) for row in q.rows]
-                        st.dataframe(table_data, use_container_width=True)
-                    else:
-                        st.write("*(0 rows returned)*")
-
-                    # Validation Checks for this Query
-                    q_vals = query_val_map.get(qid, [])
-                    if q_vals:
-                        st.markdown("**Sanity Check Validations:**")
-                        for v in q_vals:
-                            icon = "✅" if v.status == "pass" else ("⚠️" if v.status == "suspicious" else "❌")
-                            st.markdown(f"- {icon} **{v.check_name}** (`{v.status}`): {v.reason}")
-        else:
-            st.write("*(No SQL queries were executed for this request)*")
-
-        # 5. Full Markdown Report Export
-        st.divider()
-        st.subheader("📥 Export Traceable Business Report")
-        markdown_text = reporter.generate_markdown_report(current_run)
-        
-        st.download_button(
-            label="Download Markdown Report (.md)",
-            data=markdown_text,
-            file_name="insightanalyst_report.md",
-            mime="text/markdown",
-            type="primary"
-        )
-
-        with st.expander("Preview Raw Markdown"):
-            st.code(markdown_text, language="markdown")
+        with tab_report:
+            _render_report_tab(current_run)
 
 
 # Entrypoint
@@ -491,7 +825,6 @@ if __name__ == "__main__":
     if _is_running_in_streamlit():
         render_ui()
     else:
-        # CLI test or inspection mode
         print("=" * 70)
         print("InsightAnalyst Streamlit App: Standalone Check")
         print("=" * 70)
