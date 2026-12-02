@@ -22,6 +22,13 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+try:
+    from dotenv import dotenv_values, load_dotenv
+    load_dotenv(PROJECT_ROOT / ".env")
+except ImportError:
+    dotenv_values = None
+    load_dotenv = None
+
 from contracts import AgentRun, TraceEvent
 import reporter
 
@@ -120,14 +127,48 @@ def load_sample_run() -> AgentRun:
     )
 
 
+def _is_valid_api_key(value: str) -> bool:
+    """Returns True when an API key is non-empty and not a template placeholder."""
+    cleaned = (value or "").strip()
+    return bool(cleaned and "your_" not in cleaned.lower())
+
+
 def _has_live_api_key() -> bool:
     """Returns True when a non-placeholder Gemini or Groq API key is configured."""
-    gemini_key = os.getenv("GEMINI_API_KEY", "")
-    groq_key = os.getenv("GROQ_API_KEY", "")
-    return bool(
-        (gemini_key and "your_" not in gemini_key.lower())
-        or (groq_key and "your_" not in groq_key.lower())
+    return _is_valid_api_key(os.getenv("GEMINI_API_KEY", "")) or _is_valid_api_key(
+        os.getenv("GROQ_API_KEY", "")
     )
+
+
+def _resolve_live_provider() -> str:
+    """Selects the active live LLM provider from environment configuration."""
+    provider = (os.getenv("LLM_PROVIDER") or "gemini").strip().lower()
+    if provider == "ollama":
+        return "ollama"
+    gemini_ok = _is_valid_api_key(os.getenv("GEMINI_API_KEY", ""))
+    groq_ok = _is_valid_api_key(os.getenv("GROQ_API_KEY", ""))
+    if provider == "groq" and groq_ok:
+        return "groq"
+    if provider == "gemini" and gemini_ok:
+        return "gemini"
+    if gemini_ok:
+        return "gemini"
+    if groq_ok:
+        return "groq"
+    return provider if provider not in ("", "fake") else "gemini"
+
+
+def _has_live_backend() -> bool:
+    """Returns True when a live API key or local Ollama provider is configured."""
+    return _resolve_live_provider() == "ollama" or _has_live_api_key()
+
+
+def _restore_env_var(name: str, previous: Optional[str]) -> None:
+    """Restores an environment variable to its previous state."""
+    if previous is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = previous
 
 
 def execute_analysis(
@@ -137,8 +178,11 @@ def execute_analysis(
 ) -> AgentRun:
     """
     Executes the analytical agent pipeline using agent.loop.run_agent.
-    Falls back gracefully to offline cached plans or sample run if LLM is unavailable.
+    Uses canned offline plans in offline_mode, or the configured live LLM provider otherwise.
     """
+    prev_provider = os.environ.get("LLM_PROVIDER")
+    prev_cache_mode = os.environ.get("CACHE_MODE")
+
     try:
         from agent.loop import run_agent
         from executor import execute_query
@@ -149,10 +193,22 @@ def execute_analysis(
         canned_file = str(PROJECT_ROOT / "tests" / "canned_plans.json")
         os.environ["FAKE_LLM_FILE"] = canned_file
 
-        if offline_mode or not _has_live_api_key():
+        if offline_mode:
             os.environ["LLM_PROVIDER"] = "fake"
             os.environ["CACHE_MODE"] = "readwrite"
         else:
+            if not _has_live_backend():
+                msg = (
+                    "Live agent requires a valid GEMINI_API_KEY or GROQ_API_KEY in .env "
+                    "(or LLM_PROVIDER=ollama). Currently only placeholder keys are configured — "
+                    "add a real key to .env, or switch Execution mode to 'Offline demo (cached)' "
+                    "for preset questions."
+                )
+                if on_event_cb:
+                    on_event_cb(TraceEvent(step=1, event="error", message=msg))
+                return AgentRun(question=question, status="failed", error=msg)
+
+            os.environ["LLM_PROVIDER"] = _resolve_live_provider()
             os.environ["CACHE_MODE"] = "readwrite"
 
         run = run_agent(
@@ -164,22 +220,22 @@ def execute_analysis(
             on_event=on_event_cb,
         )
 
-        if run.status == "failed" and any(
-            err_term in (run.error or "").lower()
-            for err_term in ("cache miss", "api_key", "api key", "quota", "401", "403", "unauthorized")
-        ):
-            logger.warning("Agent run encountered LLM/cache error: %s. Falling back to sample run.", run.error)
-            sample = load_sample_run()
-            sample.question = question
-            return sample
+        if offline_mode and run.status == "failed":
+            run.error = (
+                "Offline demo mode only has pre-cached plans for the preset demo questions "
+                "(tests/canned_plans.json). To run custom questions like this one, add a real "
+                "GEMINI_API_KEY or GROQ_API_KEY to .env (or configure Ollama) and switch "
+                "Execution mode to 'Live agent'."
+            )
 
         return run
 
     except Exception as e:
-        logger.warning("Pipeline execution caught exception: %s. Falling back to cached sample run.", e)
-        sample = load_sample_run()
-        sample.question = question
-        return sample
+        logger.warning("Pipeline execution caught exception: %s", e)
+        return AgentRun(question=question, status="failed", error=str(e))
+    finally:
+        _restore_env_var("LLM_PROVIDER", prev_provider)
+        _restore_env_var("CACHE_MODE", prev_cache_mode)
 
 
 def _is_running_in_streamlit() -> bool:
@@ -307,22 +363,25 @@ def _render_sidebar() -> str:
     with st.sidebar:
         st.subheader("Agent controls", icon=":material/tune:", anchor=False)
 
+        default_idx = 2 if _has_live_backend() else 0
         exec_mode = st.radio(
             "Execution mode",
             [EXEC_MODE_OFFLINE, EXEC_MODE_SAMPLE, EXEC_MODE_LIVE],
-            index=0,
+            index=default_idx,
             key="exec_mode_radio",
             help=(
                 "Offline demo runs full SQL execution, validation, and analytics locally "
-                "using cached plans without consuming LLM API quota."
+                "using cached plans without consuming LLM API quota. "
+                "Live agent uses your configured Gemini, Groq, or Ollama backend for any question."
             ),
         )
 
         if exec_mode == EXEC_MODE_LIVE:
-            if _has_live_api_key():
-                st.badge("Live API key detected", icon=":material/check_circle:", color="green")
+            if _has_live_backend():
+                provider_label = _resolve_live_provider().title()
+                st.badge(f"Live LLM ready ({provider_label})", icon=":material/check_circle:", color="green")
             else:
-                st.badge("No API key — using offline fallback", icon=":material/info:", color="orange")
+                st.badge("No live API key in .env", icon=":material/warning:", color="orange")
         elif exec_mode == EXEC_MODE_SAMPLE:
             st.badge("Pre-baked instant snapshot", icon=":material/bolt:", color="blue")
         else:
@@ -695,6 +754,9 @@ def render_ui():
     if not HAS_STREAMLIT:
         print("Streamlit is not installed. Run 'pip install streamlit' to view the web dashboard.")
         return
+
+    if load_dotenv is not None:
+        load_dotenv(PROJECT_ROOT / ".env", override=True)
 
     st.set_page_config(
         page_title="InsightAnalyst",

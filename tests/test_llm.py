@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 # Add project root to sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -127,6 +128,19 @@ class TestLLMModule(unittest.TestCase):
 
         self.assertEqual(resp1, "call 1")
         self.assertEqual(resp2, "call 2", "In CACHE_MODE='off', every call executes against the provider.")
+
+    def test_groq_default_model(self):
+        """Verifies that groq provider defaults to openai/gpt-oss-120b when LLM_MODEL is unset."""
+        os.environ["LLM_PROVIDER"] = "groq"
+        os.environ.pop("LLM_MODEL", None)
+        os.environ["CACHE_MODE"] = "off"
+
+        with patch("agent.llm._call_groq", return_value="ok") as mock_groq:
+            resp = generate("hello groq")
+
+        self.assertEqual(resp, "ok")
+        mock_groq.assert_called_once()
+        self.assertEqual(mock_groq.call_args.kwargs.get("model"), "openai/gpt-oss-120b")
 
 
 if __name__ == "__main__":

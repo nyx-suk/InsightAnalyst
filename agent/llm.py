@@ -222,7 +222,7 @@ def _call_gemini(prompt: str, system: Optional[str] = None, model: str = "gemini
         raise LLMError("Neither 'google-genai' nor 'google-generativeai' is installed.")
 
 
-def _call_groq(prompt: str, system: Optional[str] = None, model: str = "llama-3.3-70b-versatile", temperature: float = 0.0) -> str:
+def _call_groq(prompt: str, system: Optional[str] = None, model: str = "openai/gpt-oss-120b", temperature: float = 0.0) -> str:
     """Calls Groq API using the official groq SDK."""
     api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
@@ -263,7 +263,13 @@ def generate(
         return generate_json(prompt, system=system)
 
     provider = os.getenv("LLM_PROVIDER", "gemini").lower()
-    model = os.getenv("LLM_MODEL", "gemini-2.0-flash" if provider == "gemini" else ("llama3.2:3b" if provider == "ollama" else "fake-model"))
+    default_models = {
+        "gemini": "gemini-2.0-flash",
+        "groq": "openai/gpt-oss-120b",
+        "ollama": "llama3.2:3b",
+        "fake": "fake-model",
+    }
+    model = os.getenv("LLM_MODEL") or default_models.get(provider, "fake-model")
     cache_mode = os.getenv("CACHE_MODE", "readwrite").lower()
     cache_dir = Path(os.getenv("LLM_CACHE_DIR", ".cache/llm"))
 
