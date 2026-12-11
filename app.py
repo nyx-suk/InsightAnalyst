@@ -103,6 +103,9 @@ EXEC_MODE_OFFLINE = "Offline demo (cached)"
 EXEC_MODE_SAMPLE = "Instant sample"
 EXEC_MODE_LIVE = "Live agent"
 
+AGENT_MODE_LEGACY = "Plan-and-Execute (Legacy)"
+AGENT_MODE_LANGGRAPH = "LangGraph Autonomous Agent"
+
 TRACE_ICON_MAP = {
     "plan": ":material/psychology:",
     "query": ":material/manage_search:",
@@ -134,9 +137,10 @@ def _is_valid_api_key(value: str) -> bool:
 
 
 def _has_live_api_key() -> bool:
-    """Returns True when a non-placeholder Gemini or Groq API key is configured."""
-    return _is_valid_api_key(os.getenv("GEMINI_API_KEY", "")) or _is_valid_api_key(
-        os.getenv("GROQ_API_KEY", "")
+    """Returns True when a non-placeholder API key is configured for any supported provider."""
+    return any(
+        _is_valid_api_key(os.getenv(key_name, ""))
+        for key_name in ("GEMINI_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY")
     )
 
 
@@ -145,16 +149,17 @@ def _resolve_live_provider() -> str:
     provider = (os.getenv("LLM_PROVIDER") or "gemini").strip().lower()
     if provider == "ollama":
         return "ollama"
-    gemini_ok = _is_valid_api_key(os.getenv("GEMINI_API_KEY", ""))
-    groq_ok = _is_valid_api_key(os.getenv("GROQ_API_KEY", ""))
-    if provider == "groq" and groq_ok:
-        return "groq"
-    if provider == "gemini" and gemini_ok:
-        return "gemini"
-    if gemini_ok:
-        return "gemini"
-    if groq_ok:
-        return "groq"
+    key_map = {
+        "gemini": _is_valid_api_key(os.getenv("GEMINI_API_KEY", "")),
+        "groq": _is_valid_api_key(os.getenv("GROQ_API_KEY", "")),
+        "openai": _is_valid_api_key(os.getenv("OPENAI_API_KEY", "")),
+        "openrouter": _is_valid_api_key(os.getenv("OPENROUTER_API_KEY", "")),
+    }
+    if provider in key_map and key_map[provider]:
+        return provider
+    for candidate in ("gemini", "groq", "openrouter", "openai"):
+        if key_map[candidate]:
+            return candidate
     return provider if provider not in ("", "fake") else "gemini"
 
 
@@ -175,19 +180,60 @@ def execute_analysis(
     question: str,
     offline_mode: bool = False,
     on_event_cb: Optional[Callable[[TraceEvent], None]] = None,
+    agent_mode: str = "legacy",
 ) -> AgentRun:
     """
-    Executes the analytical agent pipeline using agent.loop.run_agent.
-    Uses canned offline plans in offline_mode, or the configured live LLM provider otherwise.
+    Executes the analytical agent pipeline using either the legacy Plan-and-Execute
+    loop (`agent.loop.run_agent`) or the LangGraph autonomous tool-calling agent
+    (`agent.graph_loop.run_langgraph_agent`).
     """
     prev_provider = os.environ.get("LLM_PROVIDER")
     prev_cache_mode = os.environ.get("CACHE_MODE")
+    use_langgraph = str(agent_mode or "").strip().lower() in (
+        "langgraph",
+        AGENT_MODE_LANGGRAPH.lower(),
+    )
 
     try:
-        from agent.loop import run_agent
         from executor import execute_query
         from validator import validate
         from knowledge.retrieve import retrieve
+
+        if use_langgraph:
+            if offline_mode:
+                msg = (
+                    "LangGraph Autonomous Agent requires 'Live agent' execution mode with a "
+                    "configured LLM provider in .env. Switch Execution mode to 'Live agent', "
+                    "or switch Agent engine to 'Plan-and-Execute (Legacy)' for offline cached demos."
+                )
+                if on_event_cb:
+                    on_event_cb(TraceEvent(step=1, event="error", message=msg))
+                return AgentRun(question=question, status="failed", error=msg)
+
+            if not _has_live_backend():
+                msg = (
+                    "LangGraph Autonomous Agent requires a valid API key in .env "
+                    "(GEMINI_API_KEY, GROQ_API_KEY, OPENAI_API_KEY, or OPENROUTER_API_KEY) "
+                    "or LLM_PROVIDER=ollama."
+                )
+                if on_event_cb:
+                    on_event_cb(TraceEvent(step=1, event="error", message=msg))
+                return AgentRun(question=question, status="failed", error=msg)
+
+            from agent.graph_loop import run_langgraph_agent
+
+            os.environ["LLM_PROVIDER"] = _resolve_live_provider()
+            os.environ["CACHE_MODE"] = "readwrite"
+
+            return run_langgraph_agent(
+                question=question,
+                executor=execute_query,
+                validator=validate,
+                retriever=retrieve,
+                on_event=on_event_cb,
+            )
+
+        from agent.loop import run_agent
         import agent.llm as llm
 
         canned_file = str(PROJECT_ROOT / "tests" / "canned_plans.json")
@@ -358,10 +404,21 @@ def _style_plotly_for_theme(fig: Any) -> Any:
     return fig
 
 
-def _render_sidebar() -> str:
-    """Renders sidebar navigation, execution mode controls, and demo presets."""
+def _render_sidebar() -> tuple[str, str]:
+    """Renders sidebar navigation, agent engine toggle, execution mode controls, and demo presets."""
     with st.sidebar:
         st.subheader("Agent controls", icon=":material/tune:", anchor=False)
+
+        agent_mode = st.radio(
+            "Agent engine",
+            [AGENT_MODE_LEGACY, AGENT_MODE_LANGGRAPH],
+            index=0,
+            key="agent_mode_radio",
+            help=(
+                "Plan-and-Execute (Legacy) runs the deterministic JSON planner loop in agent/loop.py. "
+                "LangGraph Autonomous Agent runs the tool-calling StateGraph agent in agent/graph_loop.py."
+            ),
+        )
 
         default_idx = 2 if _has_live_backend() else 0
         exec_mode = st.radio(
@@ -372,7 +429,7 @@ def _render_sidebar() -> str:
             help=(
                 "Offline demo runs full SQL execution, validation, and analytics locally "
                 "using cached plans without consuming LLM API quota. "
-                "Live agent uses your configured Gemini, Groq, or Ollama backend for any question."
+                "Live agent uses your configured Gemini, Groq, OpenAI, OpenRouter, or Ollama backend for any question."
             ),
         )
 
@@ -413,7 +470,7 @@ def _render_sidebar() -> str:
 
         st.caption("Northwind SQLite · Anchored to 2023-09")
 
-    return exec_mode
+    return exec_mode, agent_mode
 
 
 def _render_status_badges(run: AgentRun, exec_mode: str):
@@ -458,7 +515,7 @@ def _render_headline_and_kpis(run: AgentRun):
         st.error(refusal_reason, title="Safety guardrail refusal", icon=":material/gpp_bad:")
     elif run.status == "clarify":
         clarify_msg = (
-            (run.plan.clarification_message if run.plan else None)
+            (run.plan.clarification_message if run.plan and run.plan.clarification_message else run.error)
             or "Your question is ambiguous. Please specify a metric, region, or time period."
         )
         st.warning(clarify_msg, title="Clarification required", icon=":material/help:")
@@ -775,7 +832,7 @@ def render_ui():
     )
 
     # Sidebar controls
-    exec_mode = _render_sidebar()
+    exec_mode, agent_mode = _render_sidebar()
 
     # Query bar & quick-select suggestion pills
     with st.container(border=True):
@@ -837,6 +894,7 @@ def render_ui():
                     question=user_question,
                     offline_mode=is_offline,
                     on_event_cb=ui_trace_callback,
+                    agent_mode=agent_mode,
                 )
 
             st.session_state.current_run = run_result
