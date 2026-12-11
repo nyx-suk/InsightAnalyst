@@ -217,7 +217,10 @@ def generate_markdown_report(run_input: Union[AgentRun, Dict[str, Any]]) -> str:
         refusal_msg = (run.plan.refusal_reason if run.plan and run.plan.refusal_reason else run.error) or "Request was refused by safety guardrails."
         sections.append(f"> 🚫 **Request Refused:** {refusal_msg}\n")
     elif run.status == "clarify":
-        clarify_msg = (run.plan.clarification_message if run.plan and run.plan.clarification_message else "Please clarify the question.")
+        clarify_msg = (
+            (run.plan.clarification_message if run.plan and run.plan.clarification_message else run.error)
+            or "Please clarify the question."
+        )
         sections.append(f"> ⚠️ **Clarification Needed:** {clarify_msg}\n")
     elif run.status == "failed" and not run.findings:
         err_msg = run.error or "The analysis failed to produce verified findings."
@@ -286,7 +289,7 @@ def generate_markdown_report(run_input: Union[AgentRun, Dict[str, Any]]) -> str:
             # Dimensional Breakdown Summary Table for single-period descriptive queries
             structured_breakdowns = [f for f in driver_findings if f.kind in ("breakdown", "ranking") and f.values]
             if structured_breakdowns:
-                metric_col_header = "Units Sold" if "unit" in (run.plan.metric if run.plan else "").lower() else "Value"
+                metric_col_header = "Units Sold" if "unit" in (run.plan.metric or "" if run.plan else "").lower() else "Value"
                 table_cols = ["Category / Entity", metric_col_header, "% of Total", "Query"]
                 table_rows = []
                 for sb in structured_breakdowns:

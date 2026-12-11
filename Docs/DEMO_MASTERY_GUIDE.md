@@ -2,6 +2,8 @@
 **Problem Statement 37 | Autonomous Business Analytics Agent over SQLite Northwind**  
 **Role:** Person A — Agent Brain (Contracts, Knowledge Layer, LLM Wrapper, Planner, Loop, Narrative)
 
+> **See also:** For the upgraded LangGraph autonomous tool-calling agent (`agent/graph_loop.py`), tool guardrails, sidebar toggle, and `--agent langgraph` benchmarking, refer to [LANGGRAPH_AGENT_ARCHITECTURE.md](LANGGRAPH_AGENT_ARCHITECTURE.md).
+
 ---
 
 ## 1. Executive Summary & The 30-Second Hackathon Pitch

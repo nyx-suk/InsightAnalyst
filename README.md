@@ -31,8 +31,9 @@ Generic LLM-to-SQL assistants often fail in real analytics workflows:
 InsightAnalyst/
 ├── agent/
 │   ├── contribution.py    # Pure Python variance, driver ranking & reconciliation analysis
+│   ├── graph_loop.py      # LangGraph autonomous tool-calling agent (StateGraph, ToolNode)
 │   ├── llm.py             # LLM wrapper with jittered backoff, Ollama fallback & response caching
-│   ├── loop.py            # Main autonomous loop with retry caps, query repair & drill-down
+│   ├── loop.py            # Legacy Plan-and-Execute loop with retry caps, query repair & drill-down
 │   ├── narrative.py       # Zero-hallucination narrative generator with regex audit & code fill
 │   ├── planner.py         # Structured JSON planner with clarification & refusal guards
 │   └── timewindow.py      # Relative time window resolver (anchored to dataset max date)
@@ -121,7 +122,9 @@ LLM calls are cached on disk in `.cache/llm/` to ensure zero-latency, determinis
   - `python3 scripts/check_demo.py`: Evaluates all demo questions in `readonly` mode and audits numerical evidence citations.
 
 ### 5. Agent Loop Execution & Budget Caps
-The core orchestrator ([agent/loop.py](agent/loop.py)) manages the pipeline with strict safety boundaries:
+> **LangGraph Autonomous Agent:** InsightAnalyst also includes a LangGraph tool-calling agent (`agent/graph_loop.py`) selectable from the Streamlit sidebar and via `scripts/evaluate_golden_set.py --agent langgraph`. See [Docs/LANGGRAPH_AGENT_ARCHITECTURE.md](Docs/LANGGRAPH_AGENT_ARCHITECTURE.md) for full architecture, tool guardrails, and configuration details.
+
+The legacy Plan-and-Execute orchestrator ([agent/loop.py](agent/loop.py)) manages the pipeline with strict safety boundaries:
 - **Budget Caps**:
   - Maximum **8 total queries** per question (`MAX_TOTAL_QUERIES = 8`).
   - Maximum **3 retries** per query (`MAX_RETRIES_PER_QUERY = 3`).

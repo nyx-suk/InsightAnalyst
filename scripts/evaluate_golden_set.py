@@ -93,7 +93,8 @@ def is_number_within_tolerance(actual: float, expected: float, tolerance: float 
 
 def evaluate_question(
     item: Dict[str, Any],
-    mode: str = "offline"
+    mode: str = "offline",
+    agent: str = "legacy"
 ) -> Dict[str, Any]:
     """
     Evaluates a single golden question:
@@ -123,7 +124,8 @@ def evaluate_question(
     
     run: AgentRun = execute_analysis(
         question=question,
-        offline_mode=(mode == "offline")
+        offline_mode=(mode == "offline"),
+        agent_mode=agent
     )
     latency = time.time() - start_time
 
@@ -198,7 +200,8 @@ def evaluate_question(
 def run_evaluation_suite(
     golden_path: Path = DEFAULT_GOLDEN_PATH,
     report_path: Path = DEFAULT_REPORT_PATH,
-    mode: str = "offline"
+    mode: str = "offline",
+    agent: str = "legacy"
 ) -> Dict[str, Any]:
     """Runs all questions in the golden dataset, produces summary metrics and Markdown report."""
     if not golden_path.exists():
@@ -207,13 +210,13 @@ def run_evaluation_suite(
     with open(golden_path, "r", encoding="utf-8") as f:
         golden_set = json.load(f)
 
-    logger.info("Starting Golden Set Evaluation on %d questions (Mode: %s)...", len(golden_set), mode)
+    logger.info("Starting Golden Set Evaluation on %d questions (Mode: %s, Agent: %s)...", len(golden_set), mode, agent)
     start_all = time.time()
     results = []
 
     for idx, item in enumerate(golden_set, start=1):
         logger.info("[%d/%d] Evaluating %s: '%s'", idx, len(golden_set), item["id"], item["question"][:50])
-        eval_res = evaluate_question(item, mode=mode)
+        eval_res = evaluate_question(item, mode=mode, agent=agent)
         results.append(eval_res)
 
     total_time = round(time.time() - start_all, 2)
@@ -235,6 +238,7 @@ def run_evaluation_suite(
     summary = {
         "timestamp": datetime.now().isoformat(),
         "git_commit": get_git_commit_hash(),
+        "agent": agent,
         "total_questions": total_q,
         "overall_passed": passed_count,
         "overall_accuracy_pct": round(overall_acc, 1),
@@ -257,8 +261,9 @@ def run_evaluation_suite(
 def generate_evaluation_markdown(summary: Dict[str, Any]) -> str:
     """Builds a rich, auditable GitHub Flavored Markdown evaluation scorecard."""
     lines: List[str] = []
+    agent_label = summary.get("agent", "legacy")
     lines.append("# InsightAnalyst: Golden Evaluation Benchmark Report")
-    lines.append(f"**Generated:** `{summary['timestamp']}` | **Git Commit:** `{summary['git_commit']}` | **Duration:** `{summary['total_duration_sec']}s`\n")
+    lines.append(f"**Generated:** `{summary['timestamp']}` | **Agent:** `{agent_label}` | **Git Commit:** `{summary['git_commit']}` | **Duration:** `{summary['total_duration_sec']}s`\n")
 
     lines.append("## 1. Executive Evaluation Summary\n")
     lines.append("| Metric | PRD Target | Actual Achieved | Outcome |")
@@ -306,12 +311,14 @@ if __name__ == "__main__":
     parser.add_argument("--golden-file", type=str, default=str(DEFAULT_GOLDEN_PATH), help="Path to golden_set.json")
     parser.add_argument("--output-report", type=str, default=str(DEFAULT_REPORT_PATH), help="Output markdown path")
     parser.add_argument("--mode", type=str, default="offline", choices=["offline", "live"], help="Evaluation execution mode")
+    parser.add_argument("--agent", type=str, default="legacy", choices=["legacy", "langgraph"], help="Agent engine to benchmark")
     args = parser.parse_args()
 
     summary = run_evaluation_suite(
         golden_path=Path(args.golden_file),
         report_path=Path(args.output_report),
-        mode=args.mode
+        mode=args.mode,
+        agent=args.agent
     )
 
     print("\n" + "=" * 70)
